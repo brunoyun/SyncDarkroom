@@ -12,6 +12,15 @@
       "bundleIdentifier": "com.syncdarkroom.app",
       "versions": [
         {
+          "version": "0.5.0",
+          "buildVersion": "7",
+          "date": "2026-12-02T22:37:29Z",
+          "localizedDescription": "Photo groups and video editing\n\n- Group photos into named groups that show as one tile and open in place; select, rename, merge, set a cover or ungroup them, and apply presets to a whole group\n- Videos: play them in the viewer, see their details, and edit them (trim, mute, crop, rotate, light, color and presets)",
+          "downloadURL": "https://github.com/brunoyun/SyncDarkroom/releases/download/v0.5.0/SyncDarkroom.ipa",
+          "size": 120080078,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.4.1",
           "buildVersion": "6",
           "date": "2026-11-26T10:45:41Z",
