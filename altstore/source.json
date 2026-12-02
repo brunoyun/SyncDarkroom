@@ -12,6 +12,15 @@
       "bundleIdentifier": "com.syncdarkroom.app",
       "versions": [
         {
+          "version": "0.5.1",
+          "buildVersion": "8",
+          "date": "2026-12-02T22:48:08Z",
+          "localizedDescription": "Open groups are now shown as separate framed sections with their own header, so it's clear where each group starts and ends",
+          "downloadURL": "https://github.com/brunoyun/SyncDarkroom/releases/download/v0.5.1/SyncDarkroom.ipa",
+          "size": 120123513,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.5.0",
           "buildVersion": "7",
           "date": "2026-12-02T22:37:29Z",
