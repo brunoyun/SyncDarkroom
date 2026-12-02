@@ -16,7 +16,10 @@ enum ImageLoading {
 
     /// Decodes a downsampled, orientation-corrected image without loading the full-size bitmap.
     static func downsampled(url: URL, maxPixelSize: Int) -> UIImage? {
-        coordinatedRead(url) { readURL in
+        if VideoSupport.isVideo(url) {
+            return VideoSupport.frame(url, maxPixelSize: maxPixelSize).map { UIImage(cgImage: $0) }
+        }
+        return coordinatedRead(url) { readURL in
             let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
             guard let source = CGImageSourceCreateWithURL(readURL as CFURL, sourceOptions) else { return nil }
             let options: [CFString: Any] = [

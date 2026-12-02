@@ -1,3 +1,4 @@
+import AVKit
 import CoreImage
 import SwiftUI
 
@@ -45,8 +46,14 @@ struct PhotoViewer: View {
                 } else {
                     TabView(selection: $selection) {
                         ForEach(items) { item in
-                            PhotoPage(item: item, reloadToken: reloadToken)
-                                .tag(item.url)
+                            Group {
+                                if item.isVideo {
+                                    VideoPage(item: item, isActive: selection == item.url, reloadToken: reloadToken)
+                                } else {
+                                    PhotoPage(item: item, reloadToken: reloadToken)
+                                }
+                            }
+                            .tag(item.url)
                         }
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
@@ -68,7 +75,7 @@ struct PhotoViewer: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if current?.isEditedCopy == true {
+                    if current?.isEditedCopy == true && current?.isVideo == false {
                         Button("Compare with Original",
                                systemImage: comparing ? "square.split.2x1.fill" : "square.split.2x1") {
                             comparing.toggle()
@@ -76,7 +83,8 @@ struct PhotoViewer: View {
                         .keyboardShortcut("y", modifiers: .command)
                     }
                     Button("Rotate 90° Clockwise", systemImage: "rotate.right") { rotateCurrent() }
-                        .disabled(current == nil || rotating)
+                        .disabled(current == nil || rotating || current?.isVideo == true)
+                        .help(current?.isVideo == true ? "Rotate videos in the editor" : "Rotate 90° clockwise")
                         .keyboardShortcut("r", modifiers: .command)
                     Button("Edit", systemImage: "slider.horizontal.3") { editing = current }
                         .keyboardShortcut("e", modifiers: .command)
@@ -99,7 +107,7 @@ struct PhotoViewer: View {
         }
         .preferredColorScheme(.dark)
         .fullScreenCover(item: $editing) { item in
-            EditorView(item: item) { reloadToken = UUID() }
+            AnyEditorView(item: item) { reloadToken = UUID() }
         }
         .onChange(of: selection) { comparing = false }
         .confirmationDialog("Delete \(current?.name ?? "this photo")?", isPresented: $confirmDelete,
@@ -217,6 +225,33 @@ private struct CopyComparePage: View {
             if Task.isCancelled { return }
             (before, after, message) = result
         }
+    }
+}
+
+/// A video in the viewer: plays inline, pauses when swiped away.
+private struct VideoPage: View {
+    let item: LibraryItem
+    let isActive: Bool
+    let reloadToken: UUID
+
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let player {
+                VideoPlayer(player: player)
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .task(id: "\(item.contentKey)\(reloadToken)") {
+            let url = item.url
+            _ = await Task.detached { ImageLoading.coordinatedRead(url) { _ in true } }.value
+            player = AVPlayer(url: url)
+        }
+        .onChange(of: isActive) { if !isActive { player?.pause() } }
+        .onDisappear { player?.pause() }
     }
 }
 

@@ -7,7 +7,9 @@ saved as a new `_edit` copy next to it, and its adjustable settings are stored i
 change or remove existing files, each on request: Delete, Rotate 90° (rewrites just the
 orientation tag) and Replace Original (asks for confirmation first).
 
-**Features:** folder library with live refresh, drag-select and a month/year scrubber · share
+**Features:** folder library with live refresh, drag-select and a month/year scrubber · named
+groups of photos that show as one tile and open in place · videos: play, trim, mute, crop, rotate,
+light & color and presets, saved as edited copies · share
 photos to Mail, Messages, WhatsApp and other apps · world map of your photos with zoomable groups, a
 density heat map and date filters · search by description (CLIP), metadata, objects and people,
 with face naming and merging · folder statistics · finder for screenshots, photos of screens,
@@ -80,9 +82,10 @@ Vision doesn't run in the simulator, so object and face results only appear on a
 
 | Path | Contents |
 | --- | --- |
-| `IMG_1234_edit.jpg`, `IMG_1234-2_edit.jpg` | Edited copies (one per edit; never overwritten by a new edit) |
+| `IMG_1234_edit.jpg`, `IMG_5678_edit.mov` | Edited copies (one per edit; never overwritten by a new edit) |
 | `.syncdarkroom/<copy name>.json` | The recipe for that copy: settings, crop, masks, heals, markup |
 | `.syncdarkroom/presets/*.json` | Your presets |
+| `.syncdarkroom/groups.json` | Named groups of photos in that folder |
 | `.syncdarkroom/cleanup-ignored.json` | Photos ignored in "Find Photos to Delete" |
 
 Search analysis (objects, faces, CLIP embeddings), people names and place names are kept on the

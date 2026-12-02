@@ -14,6 +14,10 @@ final class FolderModel {
     private(set) var isLoading = false
     private(set) var hasLoaded = false
     private(set) var errorMessage: String?
+    /// Named groups of photos in this folder (`.syncdarkroom/groups.json`).
+    var groups: [PhotoGroup] = []
+    /// Edited-copy name → original name, read with the folder.
+    private(set) var copySources: [String: String] = [:]
 
     @ObservationIgnored private var watcher: DirectoryWatcher?
     @ObservationIgnored private var reloadTask: Task<Void, Never>?
@@ -28,10 +32,12 @@ final class FolderModel {
         defer { isLoading = false }
         let url = url
         do {
-            let scanned = try await Task.detached(priority: .userInitiated) {
-                try FolderScanner.scan(url)
+            let (scanned, loadedGroups, sources) = try await Task.detached(priority: .userInitiated) {
+                (try FolderScanner.scan(url), GroupStore.load(folder: url), SidecarStore.copySources(in: url))
             }.value
             if scanned != items { items = scanned }
+            if loadedGroups != groups { groups = loadedGroups }
+            if sources != copySources { copySources = sources }
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

@@ -241,6 +241,12 @@ final class PhotoAnalysisStore {
     }
 
     nonisolated private static func analyze(_ job: Job) -> PhotoFeatures? {
+        if VideoSupport.isVideo(job.url) {
+            // Videos are analyzed on a frame near the start (objects, faces, smart search).
+            guard let frame = VideoSupport.frame(job.url, maxPixelSize: 1024) else { return nil }
+            return FeatureExtractor.extract(frame, size: job.size, modified: job.modified,
+                                            clip: CLIPEncoder.shared, faceEncoder: FaceEncoder.shared)
+        }
         guard let image = ImageLoading.coordinatedRead(job.url, { readURL -> CGImage? in
             guard let source = CGImageSourceCreateWithURL(readURL as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
             else { return nil }

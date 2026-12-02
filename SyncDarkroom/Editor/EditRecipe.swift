@@ -142,6 +142,15 @@ struct Geometry: Codable, Equatable, Sendable {
     }
 }
 
+/// Video-only parts of an edit.
+struct VideoSettings: Codable, Equatable, Sendable {
+    /// Seconds from the start of the original.
+    var trimStart: Double = 0
+    /// Seconds from the start of the original; nil = to the end.
+    var trimEnd: Double?
+    var muted = false
+}
+
 /// Everything about an edit except crop & geometry: what presets and copy/paste carry.
 struct Look: Codable, Equatable, Sendable {
     /// Slider values (including `hsl.<band>.<channel>` keys); missing = 0.
@@ -175,6 +184,8 @@ struct EditRecipe: Codable, Equatable, Sendable {
     var geometry = Geometry()
     /// Clockwise quarter turns applied to the finished picture (the viewer's rotate button).
     var outputTurns: Int?
+    /// Trim and sound, for videos.
+    var video: VideoSettings?
 
     init() {}
 
@@ -188,6 +199,7 @@ struct EditRecipe: Codable, Equatable, Sendable {
         markup = try c.decodeIfPresent(Markup.self, forKey: .markup)
         outputTurns = try c.decodeIfPresent(Int.self, forKey: .outputTurns)
         geometry = try c.decodeIfPresent(Geometry.self, forKey: .geometry) ?? Geometry()
+        video = try c.decodeIfPresent(VideoSettings.self, forKey: .video)
     }
 
     var look: Look {
@@ -203,6 +215,7 @@ struct EditRecipe: Codable, Equatable, Sendable {
         var r = EditRecipe()
         r.geometry = geometry
         r.outputTurns = outputTurns
+        r.video = video
         return r
     }
 

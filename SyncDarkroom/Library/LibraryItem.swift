@@ -1,7 +1,9 @@
 import Foundation
 
 enum ImageType: String, CaseIterable, Sendable {
-    case jpeg, heic, png, tiff, raw, other
+    case jpeg, heic, png, tiff, raw, other, video
+
+    static let videoExtensions: Set<String> = ["mov", "mp4", "m4v", "3gp"]
 
     static let rawExtensions: Set<String> = [
         "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf",
@@ -16,6 +18,7 @@ enum ImageType: String, CaseIterable, Sendable {
         case "tif", "tiff": self = .tiff
         case "webp", "gif", "bmp", "avif": self = .other
         case let e where Self.rawExtensions.contains(e): self = .raw
+        case let e where Self.videoExtensions.contains(e): self = .video
         default: return nil
         }
     }
@@ -28,6 +31,7 @@ enum ImageType: String, CaseIterable, Sendable {
         case .tiff: "TIFF"
         case .raw: "RAW"
         case .other: "Other"
+        case .video: "Video"
         }
     }
 }
@@ -51,6 +55,8 @@ struct LibraryItem: Identifiable, Hashable, Sendable {
     }
 
     var id: URL { url }
+
+    var isVideo: Bool { type == .video }
 
     /// Copies written by the editor are named `<original>_edit.<ext>`.
     var isEditedCopy: Bool {
@@ -121,13 +127,15 @@ enum SortOrder: String, CaseIterable, Identifiable {
 }
 
 enum TypeFilter: String, CaseIterable, Identifiable {
-    case all, jpeg, heic, png, tiff, raw
+    case all, photos, videos, jpeg, heic, png, tiff, raw
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .all: "All Photos"
+        case .all: "Photos & Videos"
+        case .photos: "Photos Only"
+        case .videos: "Videos Only"
         case .jpeg: "JPEG"
         case .heic: "HEIC"
         case .png: "PNG"
@@ -139,6 +147,8 @@ enum TypeFilter: String, CaseIterable, Identifiable {
     func matches(_ type: ImageType?) -> Bool {
         switch self {
         case .all: true
+        case .photos: type != .video
+        case .videos: type == .video
         case .jpeg: type == .jpeg
         case .heic: type == .heic
         case .png: type == .png

@@ -177,10 +177,23 @@ final class PhotoIndex {
     nonisolated private static func read(_ batch: [FileEntry], root: URL) async -> [IndexedPhoto] {
         guard !batch.isEmpty else { return [] }
         return await Task.detached(priority: .utility) {
-            batch.map { entry in
+            var result: [IndexedPhoto] = []
+            for entry in batch {
                 var photo = IndexedPhoto(path: entry.path, size: entry.size, modified: entry.modified,
                                          isEditedCopy: entry.isEditedCopy, hasEdits: entry.hasEdits)
                 let url = root.appendingPathComponent(entry.path)
+                if VideoSupport.isVideo(url) {
+                    let meta = await VideoMetadata.read(from: url)
+                    photo.dateTaken = meta.dateTaken
+                    photo.make = meta.make
+                    photo.model = meta.model
+                    photo.width = meta.pixelWidth
+                    photo.height = meta.pixelHeight
+                    photo.latitude = meta.latitude
+                    photo.longitude = meta.longitude
+                    result.append(photo)
+                    continue
+                }
                 // Header only: no pixel decoding.
                 if let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
                    let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
@@ -198,8 +211,9 @@ final class PhotoIndex {
                     photo.software = tiff?[kCGImagePropertyTIFFSoftware] as? String
                     photo.userComment = exif?[kCGImagePropertyExifUserComment] as? String
                 }
-                return photo
+                result.append(photo)
             }
+            return result
         }.value
     }
 

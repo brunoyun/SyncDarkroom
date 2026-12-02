@@ -116,6 +116,14 @@ struct MetadataPanel: View {
     @State private var metadata: PhotoMetadata?
 
     var body: some View {
+        if item.isVideo {
+            VideoMetadataPanel(item: item)
+        } else {
+            photoForm
+        }
+    }
+
+    private var photoForm: some View {
         Form {
             Section("File") {
                 row("Name", item.name)
@@ -157,6 +165,57 @@ struct MetadataPanel: View {
             metadata = nil
             let url = item.url
             metadata = await Task.detached(priority: .utility) { PhotoMetadata.read(from: url) }.value
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ label: String, _ value: String?) -> some View {
+        if let value, !value.isEmpty {
+            LabeledContent(label) {
+                Text(value).textSelection(.enabled).multilineTextAlignment(.trailing)
+            }
+        }
+    }
+}
+
+struct VideoMetadataPanel: View {
+    let item: LibraryItem
+    @State private var meta: VideoMetadata?
+
+    var body: some View {
+        Form {
+            Section("File") {
+                row("Name", item.name)
+                row("Size", item.fileSize.formatted(.byteCount(style: .file)))
+                row("Modified", item.modified.formatted(date: .abbreviated, time: .shortened))
+            }
+            if let m = meta {
+                Section("Video") {
+                    row("Duration", VideoSupport.durationText(m.duration))
+                    if let w = m.pixelWidth, let h = m.pixelHeight { row("Dimensions", "\(w) × \(h)") }
+                    row("Frame Rate", m.frameRate.map { $0.formatted(.number.precision(.fractionLength(0...2))) + " fps" })
+                    row("Codec", m.codec)
+                    row("Sound", m.hasAudio ? "Yes" : "No")
+                }
+                Section("Camera") {
+                    row("Camera", [m.make, m.model].compactMap { $0 }.joined(separator: " "))
+                    row("Taken", m.dateTaken?.formatted(date: .abbreviated, time: .standard))
+                }
+                if let lat = m.latitude, let lon = m.longitude {
+                    Section("Location") {
+                        row("Coordinates", String(format: "%.5f, %.5f", lat, lon))
+                        if let url = URL(string: "maps://?ll=\(lat),\(lon)&q=Video") {
+                            Link("Open in Maps", destination: url)
+                        }
+                    }
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity)
+            }
+        }
+        .task(id: item) {
+            meta = nil
+            meta = await VideoMetadata.read(from: item.url)
         }
     }
 

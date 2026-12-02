@@ -65,7 +65,8 @@ final class CleanupModel {
     @ObservationIgnored private var task: Task<Void, Never>?
 
     private var blurryAll: [IndexedPhoto] {
-        candidates.filter { (sharpness[$0.path] ?? .infinity) < blurThreshold }
+        // A video's sharpness comes from one frame, which says little about the video.
+        candidates.filter { $0.type != .video && (sharpness[$0.path] ?? .infinity) < blurThreshold }
             .sorted { (sharpness[$0.path] ?? 0) < (sharpness[$1.path] ?? 0) }
     }
 

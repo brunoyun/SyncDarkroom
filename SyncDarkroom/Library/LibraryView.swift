@@ -23,6 +23,17 @@ struct LibraryView: View {
     @State private var isDeleting = false
     @State private var showStats = false
     @State private var showCleanup = false
+    @State private var expandedGroups: Set<UUID> = []
+    @State private var naming: GroupNaming?
+    @State private var groupName = ""
+
+    /// The name prompt for creating, merging or renaming a group.
+    private struct GroupNaming: Identifiable {
+        enum Action { case create([String]), merge([UUID], [String]), rename(UUID) }
+        let id = UUID()
+        let title: String
+        let action: Action
+    }
 
     private let gridSpacing: CGFloat = 4
 
@@ -62,6 +73,8 @@ struct LibraryView: View {
     var body: some View {
         let folders = folders
         let photos = photos
+        let entries = entries(photos)
+        let ids = entries.map(\.id)
 
         ScrollViewReader { proxy in
         ScrollView {
@@ -80,37 +93,20 @@ struct LibraryView: View {
                 if !photos.isEmpty {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: thumbnailSize), spacing: gridSpacing)],
                               spacing: gridSpacing) {
-                        ForEach(photos) { photo in
-                            Button {
-                                // The release of a long press must not also count as a tap.
-                                guard dragSelect == nil, Date() > tapBlockedUntil else { return }
-                                if selecting {
-                                    if selection.contains(photo.url) { selection.remove(photo.url) } else { selection.insert(photo.url) }
-                                } else {
-                                    viewer = ViewerContext(items: photos, startURL: photo.url)
-                                }
-                            } label: {
-                                ThumbnailCell(item: photo, pixelSize: Int(thumbnailSize * 2))
-                                    .overlay(alignment: .topTrailing) {
-                                        if selecting { SelectionMark(selected: selection.contains(photo.url)) }
-                                    }
-                                    .overlay {
-                                        if selecting && selection.contains(photo.url) {
-                                            Rectangle().stroke(Color.accentColor, lineWidth: 3)
-                                        }
-                                    }
+                        ForEach(entries) { entry in
+                            switch entry {
+                            case .photo(let photo, let groupID):
+                                photoCell(photo, inGroup: groupID, entries: entries)
+                            case .group(let group, let members, let tileURL, let expanded):
+                                groupCell(group, members: members, tileURL: tileURL, expanded: expanded)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(selecting && selection.contains(photo.url) ? .isSelected : [])
-                            .accessibilityHint(selecting ? "Toggles selection" : "Opens the photo. Touch and hold to select.")
-                            .id(photo.url)
                         }
                     }
                     .coordinateSpace(name: "photoGrid")
                     .background {
                         LongPressDragProbe(
-                            onBegan: { dragSelect(at: $0, photos: photos, proxy: proxy) },
-                            onChanged: { dragSelect(at: $0, photos: photos, proxy: proxy) },
+                            onBegan: { dragSelect(at: $0, ids: ids, proxy: proxy) },
+                            onChanged: { dragSelect(at: $0, ids: ids, proxy: proxy) },
                             onEnded: { endDragSelect() }
                         )
                     }
@@ -118,7 +114,7 @@ struct LibraryView: View {
                         metrics.gridMinY = frame.minY
                         metrics.gridWidth = frame.width
                     }
-                    Text(summary(photos: photos))
+                    Text(summary(photos: photos, entries: entries))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
@@ -140,8 +136,9 @@ struct LibraryView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { metrics.viewportHeight = $0 }
         .safeAreaInset(edge: .trailing, spacing: 0) {
             // A column of its own (not an overlay) so its drags aren't taken by the scroll view.
-            FastScrubber(metrics: metrics, photos: photos, sortOrder: sortOrder) { index in
-                proxy.scrollTo(photos[index].url, anchor: .top)
+            let scrubItems = entries.map(scrubItem)
+            FastScrubber(metrics: metrics, photos: scrubItems, sortOrder: sortOrder) { index in
+                proxy.scrollTo(scrubItems[index].url, anchor: .top)
             }
         }
         }
@@ -163,7 +160,7 @@ struct LibraryView: View {
             Text(libraryError ?? "")
         }
         .safeAreaInset(edge: .bottom) {
-            if selecting { selectionBar(photos: photos) }
+            if selecting { selectionBar(entries: entries) }
         }
         .sheet(item: $batch, onDismiss: {
             Task { await model.load() }
@@ -174,6 +171,13 @@ struct LibraryView: View {
             }
         }
         .onChange(of: selecting) { if !selecting { selection.removeAll() } }
+        .alert(naming?.title ?? "", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+            TextField("Name", text: $groupName)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { if let naming { finishNaming(naming) } }
+        } message: {
+            Text("Groups keep photos together as one tile. Tap a group to open or close it.")
+        }
         .confirmationDialog(deleteTitle, isPresented: Binding(get: { pendingDelete != nil },
                                                               set: { if !$0 { pendingDelete = nil } }),
                             titleVisibility: .visible) {
@@ -206,7 +210,7 @@ struct LibraryView: View {
             PhotoViewer(context: context)
         }
         .fullScreenCover(item: $editing) { item in
-            EditorView(item: item) { Task { await model.load() } }
+            AnyEditorView(item: item) { Task { await model.load() } }
         }
         .folderPicker(isPresented: $showPicker)
         .sheet(isPresented: $showStats) {
@@ -249,14 +253,62 @@ struct LibraryView: View {
         return n == 1 ? "Delete 1 Photo" : "Delete \(n) Photos"
     }
 
-    private func selectionBar(photos: [LibraryItem]) -> some View {
-        let chosen = photos.filter { selection.contains($0.url) }
-        let single = chosen.count == 1 ? chosen.first : nil
+    /// The selection holds photo URLs only; a group counts as selected when all its photos are.
+    private enum GroupSelection { case none, some, all }
+
+    private func groupSelection(_ members: [LibraryItem]) -> GroupSelection {
+        let n = members.filter { selection.contains($0.url) }.count
+        return n == 0 ? .none : (n == members.count ? .all : .some)
+    }
+
+    /// Group tile URL → its photos' URLs (for drag-select and Select All).
+    private func tileMembers(_ entries: [GridEntry]) -> [URL: [URL]] {
+        var map: [URL: [URL]] = [:]
+        for case .group(_, let members, let url, _) in entries { map[url] = members.map(\.url) }
+        return map
+    }
+
+    /// Selected photos (each once), including those inside closed groups.
+    private func chosenPhotos(_ entries: [GridEntry]) -> [LibraryItem] {
+        var seen = Set<URL>()
+        var result: [LibraryItem] = []
+        for entry in entries {
+            let items: [LibraryItem] = switch entry {
+            case .photo(let item, _): [item]
+            case .group(_, let members, _, _): members
+            }
+            for item in items where selection.contains(item.url) && seen.insert(item.url).inserted {
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    private func selectionBar(entries: [GridEntry]) -> some View {
+        let chosen = chosenPhotos(entries)
+        var selectedGroups: [PhotoGroup] = []
+        // Loose photos, and photos picked inside a group that isn't wholly selected.
+        var selectedPhotos: [(LibraryItem, UUID?)] = []
+        for entry in entries {
+            switch entry {
+            case .photo(let item, nil) where selection.contains(item.url):
+                selectedPhotos.append((item, nil))
+            case .group(let g, let members, _, _):
+                switch groupSelection(members) {
+                case .all: selectedGroups.append(g)
+                case .some: selectedPhotos += members.filter { selection.contains($0.url) }.map { ($0, g.id) }
+                case .none: break
+                }
+            default: break
+            }
+        }
+        let single = selectedGroups.isEmpty && selectedPhotos.count == 1 ? selectedPhotos.first?.0 : nil
         return HStack(spacing: 14) {
-            Text(chosen.isEmpty ? "Select photos" : "\(chosen.count) selected")
+            Text(selectionText(photos: chosen.count, groups: selectedGroups.count))
                 .font(.headline)
                 .monospacedDigit()
             Spacer()
+            groupControls(groups: selectedGroups, photos: selectedPhotos)
             if let single {
                 Button("Edit", systemImage: "slider.horizontal.3") { editing = single }
                 if single.isEditedCopy {
@@ -266,6 +318,7 @@ struct LibraryView: View {
             Button("Paste Settings", systemImage: "doc.on.clipboard") {
                 batch = BatchContext(items: chosen, initialChoice: .copied)
             }
+            .labelStyle(.iconOnly)
             .disabled(chosen.isEmpty || SettingsClipboard.look == nil)
             Button("Apply Preset…", systemImage: "square.stack.3d.down.right") {
                 batch = BatchContext(items: chosen, initialChoice: nil)
@@ -283,11 +336,122 @@ struct LibraryView: View {
         .background(.bar)
     }
 
+    private func selectionText(photos: Int, groups: Int) -> String {
+        if photos == 0 { return "Select photos" }
+        let p = photos == 1 ? "1 photo" : "\(photos) photos"
+        if groups == 0 { return "\(p) selected" }
+        return "\(p) selected (\(groups == 1 ? "1 group" : "\(groups) groups"))"
+    }
+
+    /// "Group" when only loose photos are selected; otherwise a menu of what fits the selection.
+    @ViewBuilder
+    private func groupControls(groups: [PhotoGroup], photos: [(LibraryItem, UUID?)]) -> some View {
+        let loose = photos.filter { $0.1 == nil }.map(\.0.name)
+        let grouped = photos.filter { $0.1 != nil }.map(\.0.name)
+        let allPhotoNames = photos.map(\.0.name)
+        if groups.isEmpty && grouped.isEmpty {
+            Button("Group", systemImage: "rectangle.stack.badge.plus") {
+                askName("New Group", default: defaultGroupName(photos.map(\.0)), .create(loose))
+            }
+            .disabled(loose.isEmpty)
+            .help("Put the selected photos in a named group")
+        } else {
+            Menu {
+                if groups.count == 1, let g = groups.first {
+                    let outside = allPhotoNames.filter { name in !(photos.first { $0.0.name == name }?.1 == g.id) }
+                    if !outside.isEmpty {
+                        Button("Add to “\(g.name)”", systemImage: "plus.rectangle.on.rectangle") {
+                            run { try model.add(outside, to: g.id) }
+                        }
+                    }
+                    Button("Rename “\(g.name)”…", systemImage: "pencil") {
+                        groupName = g.name
+                        naming = GroupNaming(title: "Rename Group", action: .rename(g.id))
+                    }
+                }
+                if groups.count >= 2 {
+                    Button("Merge into One Group…", systemImage: "rectangle.stack") {
+                        askName("Merge Groups", default: groups[0].name, .merge(groups.map(\.id), allPhotoNames))
+                    }
+                }
+                if groups.isEmpty && !allPhotoNames.isEmpty {
+                    Button("New Group…", systemImage: "rectangle.stack.badge.plus") {
+                        askName("New Group", default: defaultGroupName(photos.map(\.0)), .create(allPhotoNames))
+                    }
+                }
+                if groups.isEmpty, photos.count == 1, let (photo, gid) = photos.first, let gid,
+                   let g = model.group(gid) {
+                    Button(g.cover == photo.name ? "Already the Cover of “\(g.name)”" : "Use as Cover of “\(g.name)”",
+                           systemImage: "photo.badge.checkmark") {
+                        run { try model.setCover(photo.name, of: gid) }
+                    }
+                    .disabled(g.cover == photo.name)
+                }
+                if !grouped.isEmpty {
+                    Button("Remove from Group", systemImage: "rectangle.stack.badge.minus") {
+                        run { try model.removeFromGroups(grouped) }
+                    }
+                }
+                if !groups.isEmpty {
+                    Divider()
+                    Button(groups.count == 1 ? "Ungroup" : "Ungroup \(groups.count) Groups",
+                           systemImage: "square.grid.2x2") {
+                        run { try model.ungroup(Set(groups.map(\.id))) }
+                    }
+                }
+            } label: {
+                Label("Group", systemImage: "rectangle.stack")
+            }
+            .help("Group actions")
+        }
+    }
+
+    private func askName(_ title: String, default name: String, _ action: GroupNaming.Action) {
+        groupName = name
+        naming = GroupNaming(title: title, action: action)
+    }
+
+    private func finishNaming(_ request: GroupNaming) {
+        let name = groupName
+        run {
+            switch request.action {
+            case .create(let members):
+                let group = try model.createGroup(named: name, members: members)
+                expandedGroups.remove(group.id)
+            case .merge(let ids, let extra):
+                try model.merge(ids, extra: extra, name: name)
+            case .rename(let id):
+                try model.rename(id, to: name)
+            }
+        }
+    }
+
+    /// Runs a group change, then leaves selection mode.
+    private func run(_ change: () throws -> Void) {
+        do {
+            try withAnimation(.snappy) { try change() }
+            selection.removeAll()
+            selecting = false
+        } catch {
+            libraryError = error.localizedDescription
+        }
+    }
+
+    /// "12 Nov 2026" or "12 – 14 Nov 2026" from the photos' dates.
+    private func defaultGroupName(_ photos: [LibraryItem]) -> String {
+        guard let first = photos.map(\.modified).min(), let last = photos.map(\.modified).max() else { return "" }
+        let a = first.formatted(date: .abbreviated, time: .omitted)
+        let b = last.formatted(date: .abbreviated, time: .omitted)
+        return a == b ? a : "\(a) – \(b)"
+    }
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarLeading) {
             if selecting {
-                let all = photos.map(\.url)
+                let current = entries(photos)
+                let map = tileMembers(current)
+                let all = current.flatMap { map[$0.id] ?? [$0.id] }
                 let allSelected = !all.isEmpty && Set(all).isSubset(of: selection)
                 Button(allSelected ? "Deselect All" : "Select All") {
                     if allSelected { selection.removeAll() } else { selection.formUnion(all) }
@@ -365,27 +529,29 @@ struct LibraryView: View {
         return min(count - 1, max(0, row * columns + column))
     }
 
-    private func dragSelect(at location: CGPoint, photos: [LibraryItem], proxy: ScrollViewProxy) {
-        guard !photos.isEmpty else { return }
-        let index = photoIndex(at: location, count: photos.count)
+    private func dragSelect(at location: CGPoint, ids: [URL], proxy: ScrollViewProxy) {
+        guard !ids.isEmpty else { return }
+        let index = photoIndex(at: location, count: ids.count)
         if dragSelect == nil {
             if !selecting { selecting = true }
-            let adding = !selection.contains(photos[index].url)
+            let members = tileMembers(entries(photos))[ids[index]] ?? [ids[index]]
+            let adding = !members.allSatisfy(selection.contains)
             dragSelect = DragSelectState(anchor: index, adding: adding, base: selection,
                                          gridX: location.x, viewportY: location.y + metrics.gridMinY)
             dragSelectStarts += 1
         }
         dragSelect?.gridX = location.x
         dragSelect?.viewportY = location.y + metrics.gridMinY
-        applyDragSelection(to: index, photos: photos)
-        updateAutoScroll(photos: photos, proxy: proxy)
+        applyDragSelection(to: index, ids: ids)
+        updateAutoScroll(ids: ids, proxy: proxy)
     }
 
     /// Selects (or deselects) everything between the first photo and the one under the finger.
-    private func applyDragSelection(to index: Int, photos: [LibraryItem]) {
+    private func applyDragSelection(to index: Int, ids: [URL]) {
         guard let state = dragSelect else { return }
         let range = min(state.anchor, index)...max(state.anchor, index)
-        let urls = photos[range].map(\.url)
+        let map = tileMembers(entries(photos))
+        let urls = ids[range].flatMap { map[$0] ?? [$0] }
         selection = state.adding ? state.base.union(urls) : state.base.subtracting(urls)
     }
 
@@ -397,7 +563,7 @@ struct LibraryView: View {
     }
 
     /// Scrolls while the finger rests near the top or bottom edge, extending the selection.
-    private func updateAutoScroll(photos: [LibraryItem], proxy: ScrollViewProxy) {
+    private func updateAutoScroll(ids: [URL], proxy: ScrollViewProxy) {
         guard autoScrollDirection() != 0 else {
             autoScrollTask?.cancel()
             autoScrollTask = nil
@@ -411,18 +577,18 @@ struct LibraryView: View {
                 let (columns, pitch) = gridLayout()
                 if direction > 0 {
                     let bottomRow = Int((metrics.viewportHeight - metrics.bottomInset - metrics.gridMinY) / pitch)
-                    let target = min(photos.count - 1, (bottomRow + 1) * columns)
-                    withAnimation(.linear(duration: 0.12)) { proxy.scrollTo(photos[target].url, anchor: .bottom) }
+                    let target = min(ids.count - 1, (bottomRow + 1) * columns)
+                    withAnimation(.linear(duration: 0.12)) { proxy.scrollTo(ids[target], anchor: .bottom) }
                 } else {
                     let topRow = Int((metrics.topInset - metrics.gridMinY) / pitch)
                     let target = max(0, (topRow - 1) * columns)
-                    withAnimation(.linear(duration: 0.12)) { proxy.scrollTo(photos[target].url, anchor: .top) }
+                    withAnimation(.linear(duration: 0.12)) { proxy.scrollTo(ids[target], anchor: .top) }
                 }
                 try? await Task.sleep(for: .milliseconds(130))
                 // The content moved under a resting finger: re-pick the photo beneath it.
                 if let state = dragSelect {
                     let point = CGPoint(x: state.gridX, y: state.viewportY - metrics.gridMinY)
-                    applyDragSelection(to: photoIndex(at: point, count: photos.count), photos: photos)
+                    applyDragSelection(to: photoIndex(at: point, count: ids.count), ids: ids)
                 }
             }
             autoScrollTask = nil
@@ -454,10 +620,234 @@ struct LibraryView: View {
         SettingsClipboard.look = sidecar.recipe.look
     }
 
-    private func summary(photos: [LibraryItem]) -> String {
+    private func summary(photos: [LibraryItem], entries: [GridEntry]) -> String {
         let total = photos.reduce(Int64(0)) { $0 + $1.fileSize }
-        let count = photos.count == 1 ? "1 photo" : "\(photos.count) photos"
-        return "\(count) · \(total.formatted(.byteCount(style: .file)))"
+        let videos = photos.filter(\.isVideo).count
+        var parts = [photos.count - videos == 1 ? "1 photo" : "\(photos.count - videos) photos"]
+        if videos > 0 { parts.append(videos == 1 ? "1 video" : "\(videos) videos") }
+        let groups = entries.filter { if case .group = $0 { true } else { false } }.count
+        if groups > 0 { parts.append(groups == 1 ? "1 group" : "\(groups) groups") }
+        return parts.joined(separator: " · ") + " · " + total.formatted(.byteCount(style: .file))
+    }
+
+    // MARK: Grid entries
+
+    /// The grid: loose photos, and one tile per group (followed by its photos when open).
+    /// A group sits where its first photo would be in the current sort order.
+    private func entries(_ photos: [LibraryItem]) -> [GridEntry] {
+        let membership = model.groupMembership()
+        guard !membership.isEmpty else { return photos.map { .photo($0, inGroup: nil) } }
+        var byGroup: [UUID: [LibraryItem]] = [:]
+        for p in photos { if let g = membership[p.name] { byGroup[g, default: []].append(p) } }
+        var emitted = Set<UUID>()
+        var result: [GridEntry] = []
+        for p in photos {
+            guard let gid = membership[p.name], let group = model.group(gid) else {
+                result.append(.photo(p, inGroup: nil))
+                continue
+            }
+            guard emitted.insert(gid).inserted else { continue }
+            let members = byGroup[gid] ?? []
+            let expanded = expandedGroups.contains(gid)
+            result.append(.group(group, members: members, tileURL: GroupStore.tileURL(folder: folderURL, id: gid),
+                                 expanded: expanded))
+            if expanded { result += members.map { .photo($0, inGroup: gid) } }
+        }
+        return result
+    }
+
+    /// What the date scrubber sees for an entry.
+    private func scrubItem(_ entry: GridEntry) -> LibraryItem {
+        switch entry {
+        case .photo(let item, _): return item
+        case .group(let g, let members, let url, _):
+            return LibraryItem(url: url, name: g.name, isFolder: false, type: nil,
+                               modified: members.first?.modified ?? .distantPast,
+                               fileSize: members.reduce(0) { $0 + $1.fileSize })
+        }
+    }
+
+    private func photoCell(_ photo: LibraryItem, inGroup groupID: UUID?, entries: [GridEntry]) -> some View {
+        let selected = selection.contains(photo.url)
+        return Button {
+            // The release of a long press must not also count as a tap.
+            guard dragSelect == nil, Date() > tapBlockedUntil else { return }
+            if selecting {
+                if selected { selection.remove(photo.url) } else { selection.insert(photo.url) }
+            } else {
+                viewer = ViewerContext(items: entries.compactMap(\.photo), startURL: photo.url)
+            }
+        } label: {
+            ThumbnailCell(item: photo, pixelSize: Int(thumbnailSize * 2))
+                .overlay {
+                    if groupID != nil {
+                        // Photos of an open group are framed in the accent color.
+                        Rectangle().strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 3)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if let groupID, !selecting, model.group(groupID)?.cover == photo.name {
+                        Text("COVER").font(.system(size: 10, weight: .bold))
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(Color.accentColor, in: Capsule()).foregroundStyle(.white)
+                            .padding(6)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if groupID != nil, !selecting {
+                        Image(systemName: "rectangle.stack.fill")
+                            .font(.caption)
+                            .foregroundStyle(.white)
+                            .padding(5)
+                            .background(Color.accentColor, in: Circle())
+                            .padding(6)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if selecting { SelectionMark(selected: selected) }
+                }
+                .overlay {
+                    if selecting && selected {
+                        Rectangle().stroke(Color.accentColor, lineWidth: 3)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selecting && selected ? .isSelected : [])
+        .accessibilityHint(selecting ? "Toggles selection" : "Opens the photo. Touch and hold to select.")
+        .id(photo.url)
+    }
+
+    private func groupCell(_ group: PhotoGroup, members: [LibraryItem], tileURL: URL, expanded: Bool) -> some View {
+        let state = groupSelection(members)
+        let toggleOpen = {
+            withAnimation(.snappy) {
+                if expanded { expandedGroups.remove(group.id) } else { expandedGroups.insert(group.id) }
+            }
+        }
+        return Button {
+            guard dragSelect == nil, Date() > tapBlockedUntil else { return }
+            if selecting {
+                let urls = members.map(\.url)
+                if state == .all { selection.subtract(urls) } else { selection.formUnion(urls) }
+            } else {
+                toggleOpen()
+            }
+        } label: {
+            GroupTile(group: group, members: members, expanded: expanded, pixelSize: Int(thumbnailSize * 2))
+                .overlay(alignment: .topTrailing) {
+                    if selecting { GroupSelectionMark(state: state) }
+                }
+                .overlay {
+                    if selecting && state != .none {
+                        Rectangle().stroke(Color.accentColor, lineWidth: 3)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        // The name strip always opens or closes the group, also while selecting.
+        .overlay(alignment: .bottom) {
+            Button(action: toggleOpen) {
+                Color.clear.frame(maxWidth: .infinity).frame(height: 32).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(expanded ? "Close group \(group.name)" : "Open group \(group.name)")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Group \(group.name), \(members.count) photos, \(expanded ? "open" : "closed")")
+        .accessibilityAddTraits(selecting && state == .all ? [.isButton, .isSelected] : .isButton)
+        .accessibilityHint(selecting ? "Selects or deselects all its photos" : (expanded ? "Closes the group" : "Opens the group"))
+        .id(tileURL)
+    }
+
+    /// Check (all photos selected), dash (some) or empty circle (none).
+    private struct GroupSelectionMark: View {
+        let state: GroupSelection
+        var body: some View {
+            Image(systemName: state == .all ? "checkmark.circle.fill" : state == .some ? "minus.circle.fill" : "circle")
+                .font(.title2)
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, state == .none ? Color.black.opacity(0.3) : Color.accentColor)
+                .shadow(color: .black.opacity(0.4), radius: 2)
+                .padding(6)
+        }
+    }
+}
+
+/// One cell of the photo grid.
+enum GridEntry: Identifiable {
+    case photo(LibraryItem, inGroup: UUID?)
+    case group(PhotoGroup, members: [LibraryItem], tileURL: URL, expanded: Bool)
+
+    var id: URL {
+        switch self {
+        case .photo(let item, _): item.url
+        case .group(_, _, let url, _): url
+        }
+    }
+
+    var photo: LibraryItem? {
+        if case .photo(let item, _) = self { return item }
+        return nil
+    }
+}
+
+/// A group in the grid: its photos stacked like prints, with its name and count.
+struct GroupTile: View {
+    let group: PhotoGroup
+    let members: [LibraryItem]
+    let expanded: Bool
+    let pixelSize: Int
+
+    var body: some View {
+        let cover = members.first { $0.name == group.cover } ?? members.first
+        let others = members.filter { $0.url != cover?.url }.prefix(2)
+        GeometryReader { geo in
+            let side = geo.size.width
+            ZStack {
+                Color.accentColor.opacity(expanded ? 0.22 : 0.1)
+                // Back prints, slightly turned, then the cover on top.
+                ForEach(Array(others.enumerated()), id: \.element.url) { index, item in
+                    ThumbnailCell(item: item, pixelSize: pixelSize / 2)
+                        .frame(width: side * 0.66, height: side * 0.66)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.white, lineWidth: 2))
+                        .rotationEffect(.degrees(index == 0 ? -8 : 7))
+                        .offset(x: index == 0 ? -side * 0.08 : side * 0.08, y: -side * 0.06)
+                        .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                }
+                if let cover {
+                    ThumbnailCell(item: cover, pixelSize: pixelSize)
+                        .frame(width: side * 0.7, height: side * 0.7)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.white, lineWidth: 2.5))
+                        .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
+                        .offset(y: -side * 0.03)
+                }
+                VStack {
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Image(systemName: "rectangle.stack.fill")
+                        Text(group.name).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 2)
+                        Text("\(members.count)").monospacedDigit()
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial)
+                }
+            }
+            .overlay {
+                if expanded { Rectangle().strokeBorder(Color.accentColor, lineWidth: 3) }
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .clipped()
+        .contentShape(Rectangle())
     }
 }
 
@@ -506,6 +896,9 @@ struct ThumbnailCell: View {
             }
             .clipped()
             .overlay(alignment: .bottomLeading) { badges }
+            .overlay(alignment: .bottomTrailing) {
+                if item.isVideo { VideoBadge(item: item) }
+            }
             .contentShape(Rectangle())
             .accessibilityLabel(item.name)
             .task(id: "\(item.id)|\(pixelSize)|\(item.contentKey)") {
@@ -524,6 +917,27 @@ struct ThumbnailCell: View {
             if item.hasEdits { Badge(text: "", systemImage: "slider.horizontal.3") }
         }
         .padding(5)
+    }
+}
+
+/// Play symbol and duration on video thumbnails.
+struct VideoBadge: View {
+    let item: LibraryItem
+    @State private var duration: Double?
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "play.fill")
+            if let duration { Text(VideoSupport.durationText(duration)).monospacedDigit() }
+        }
+        .font(.system(size: 11, weight: .bold))
+        .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.7), radius: 2)
+        .padding(6)
+        .task(id: item.contentKey) {
+            duration = await VideoDurationCache.shared.duration(item.url, key: item.url.path + item.contentKey)
+        }
+        .accessibilityLabel(duration.map { "Video, \(VideoSupport.durationText($0))" } ?? "Video")
     }
 }
 

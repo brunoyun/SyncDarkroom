@@ -74,11 +74,16 @@ final class BatchRunner {
             }
             current = item.name
             do {
-                try await Task.detached(priority: .userInitiated) {
+                if item.isVideo {
                     let plan = BatchEdit.plan(for: item, look: look)
-                    _ = try ExportJob(source: plan.source, recipe: plan.recipe, format: format,
-                                      quality: quality, updating: nil).run()
-                }.value
+                    _ = try await VideoExportJob(source: plan.source, recipe: plan.recipe, updating: nil).run()
+                } else {
+                    try await Task.detached(priority: .userInitiated) {
+                        let plan = BatchEdit.plan(for: item, look: look)
+                        _ = try ExportJob(source: plan.source, recipe: plan.recipe, format: format,
+                                          quality: quality, updating: nil).run()
+                    }.value
+                }
             } catch {
                 failures.append(Failure(name: item.name, message: error.localizedDescription))
             }
