@@ -12,6 +12,15 @@
       "bundleIdentifier": "com.syncdarkroom.app",
       "versions": [
         {
+          "version": "0.5.2",
+          "buildVersion": "9",
+          "date": "2026-12-03T21:29:59Z",
+          "localizedDescription": "Fixes: video sound in silent mode, search by folder name, smooth scrolling while selecting, heat map visible when zoomed out and smooth when zoomed in",
+          "downloadURL": "https://github.com/brunoyun/SyncDarkroom/releases/download/v0.5.2/SyncDarkroom.ipa",
+          "size": 120155128,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.5.1",
           "buildVersion": "8",
           "date": "2026-12-02T22:48:08Z",
