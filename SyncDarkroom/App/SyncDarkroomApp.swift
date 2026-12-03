@@ -1,8 +1,14 @@
+import AVFoundation
 import SwiftUI
 
 @main
 struct SyncDarkroomApp: App {
     @State private var folderStore = FolderStore()
+
+    init() {
+        // Play video sound like a video app: also when the iPad is set to silent.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+    }
 
     var body: some Scene {
         WindowGroup {

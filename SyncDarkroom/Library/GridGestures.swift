@@ -51,6 +51,8 @@ struct LongPressDragProbe: UIViewRepresentable {
         weak var probe: UIView?
         private weak var scrollView: UIScrollView?
         private var recognizer: UILongPressGestureRecognizer?
+        private var displayLink: CADisplayLink?
+        private var lastTick: CFTimeInterval = 0
 
         func attach(to scrollView: UIScrollView) {
             guard self.scrollView !== scrollView else { return }
@@ -65,6 +67,7 @@ struct LongPressDragProbe: UIViewRepresentable {
         }
 
         func detach() {
+            stopAutoScroll()
             if let recognizer { scrollView?.removeGestureRecognizer(recognizer) }
             recognizer = nil
             scrollView = nil
@@ -83,14 +86,63 @@ struct LongPressDragProbe: UIViewRepresentable {
                 }
                 scrollView?.panGestureRecognizer.isEnabled = false
                 onBegan?(location)
+                startAutoScroll()
             case .changed:
                 onChanged?(location)
             case .ended, .cancelled, .failed:
+                stopAutoScroll()
                 scrollView?.panGestureRecognizer.isEnabled = true
                 onEnded?()
             default:
                 break
             }
+        }
+
+        // MARK: Auto-scroll
+
+        /// While the finger rests near the top or bottom edge, scroll smoothly: slowly at the
+        /// start of the edge zone, faster the closer the finger gets to the edge.
+        private func startAutoScroll() {
+            guard displayLink == nil else { return }
+            lastTick = 0
+            let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+
+        private func stopAutoScroll() {
+            displayLink?.invalidate()
+            displayLink = nil
+        }
+
+        @objc private func tick(_ link: CADisplayLink) {
+            guard let scrollView, let recognizer, let probe else { return }
+            let dt = lastTick == 0 ? 1.0 / 60 : min(0.05, link.timestamp - lastTick)
+            lastTick = link.timestamp
+            // Finger position within the visible part of the scroll view.
+            let y = recognizer.location(in: scrollView).y - scrollView.contentOffset.y
+            let insets = scrollView.adjustedContentInset
+            let top = insets.top, bottom = scrollView.bounds.height - insets.bottom
+            let zone: CGFloat = 90
+            var direction: CGFloat = 0
+            var depth: CGFloat = 0
+            if y > bottom - zone {
+                direction = 1
+                depth = min(1, (y - (bottom - zone)) / zone)
+            } else if y < top + zone {
+                direction = -1
+                depth = min(1, ((top + zone) - y) / zone)
+            }
+            guard direction != 0 else { return }
+            // 40 pt/s at the start of the zone (about a row every 6 s), up to 600 pt/s at the edge.
+            let speed = 40 + 560 * depth * depth
+            let minY = -insets.top
+            let maxY = max(minY, scrollView.contentSize.height - scrollView.bounds.height + insets.bottom)
+            let newY = min(maxY, max(minY, scrollView.contentOffset.y + direction * speed * dt))
+            guard abs(newY - scrollView.contentOffset.y) > 0.01 else { return }
+            scrollView.contentOffset.y = newY
+            // The content moved under a resting finger: report the new spot.
+            onChanged?(recognizer.location(in: probe))
         }
 
         // Let the long press coexist with buttons (photo taps) underneath.

@@ -18,7 +18,6 @@ struct LibraryView: View {
     @State private var dragSelect: DragSelectState?
     @State private var dragSelectStarts = 0
     @State private var tapBlockedUntil = Date.distantPast
-    @State private var autoScrollTask: Task<Void, Never>?
     @State private var pendingDelete: [LibraryItem]?
     @State private var isDeleting = false
     @State private var showStats = false
@@ -519,8 +518,6 @@ struct LibraryView: View {
     // MARK: Drag selection
 
     private func endDragSelect() {
-        autoScrollTask?.cancel()
-        autoScrollTask = nil
         if dragSelect != nil { tapBlockedUntil = Date().addingTimeInterval(0.4) }
         dragSelect = nil
     }
@@ -538,7 +535,8 @@ struct LibraryView: View {
         var best = 0
         var bestDistance = CGFloat.infinity
         for (i, id) in ids.enumerated() {
-            guard let f = cellFrames.frames[id] else { continue }
+            // Only cells on screen: frames of cells laid out earlier may be out of date.
+            guard cellFrames.visible.contains(id), let f = cellFrames.frames[id] else { continue }
             if f.contains(point) { return i }
             let dx = max(f.minX - point.x, 0, point.x - f.maxX)
             let dy = max(f.minY - point.y, 0, point.y - f.maxY)
@@ -563,7 +561,6 @@ struct LibraryView: View {
         dragSelect?.gridX = location.x
         dragSelect?.viewportY = location.y + metrics.gridMinY
         applyDragSelection(to: index, ids: ids)
-        updateAutoScroll(ids: ids, proxy: proxy)
     }
 
     /// Selects (or deselects) everything between the first photo and the one under the finger.
@@ -573,49 +570,6 @@ struct LibraryView: View {
         let map = tileMembers(entries(photos))
         let urls = ids[range].flatMap { map[$0] ?? [$0] }
         selection = state.adding ? state.base.union(urls) : state.base.subtracting(urls)
-    }
-
-    private func autoScrollDirection() -> Int {
-        guard let y = dragSelect?.viewportY else { return 0 }
-        if y > metrics.viewportHeight - metrics.bottomInset - 70 { return 1 }
-        if y < metrics.topInset + 70 { return -1 }
-        return 0
-    }
-
-    /// Scrolls while the finger rests near the top or bottom edge, extending the selection.
-    private func updateAutoScroll(ids: [URL], proxy: ScrollViewProxy) {
-        guard autoScrollDirection() != 0 else {
-            autoScrollTask?.cancel()
-            autoScrollTask = nil
-            return
-        }
-        guard autoScrollTask == nil else { return }
-        autoScrollTask = Task { @MainActor in
-            while !Task.isCancelled, dragSelect != nil {
-                let direction = autoScrollDirection()
-                if direction == 0 { break }
-                let columns = gridLayout().columns
-                let frames = ids.map { cellFrames.frames[$0] }
-                if direction > 0 {
-                    let visibleBottom = metrics.viewportHeight - metrics.bottomInset - metrics.gridMinY
-                    let last = frames.lastIndex { ($0?.minY ?? .infinity) < visibleBottom } ?? 0
-                    let target = min(ids.count - 1, last + columns)
-                    withAnimation(.linear(duration: 0.12)) { proxy.scrollTo(ids[target], anchor: .bottom) }
-                } else {
-                    let visibleTop = metrics.topInset - metrics.gridMinY
-                    let first = frames.firstIndex { ($0?.maxY ?? -.infinity) > visibleTop } ?? 0
-                    let target = max(0, first - columns)
-                    withAnimation(.linear(duration: 0.12)) { proxy.scrollTo(ids[target], anchor: .top) }
-                }
-                try? await Task.sleep(for: .milliseconds(130))
-                // The content moved under a resting finger: re-pick the photo beneath it.
-                if let state = dragSelect {
-                    let point = CGPoint(x: state.gridX, y: state.viewportY - metrics.gridMinY)
-                    applyDragSelection(to: entryIndex(at: point, ids: ids), ids: ids)
-                }
-            }
-            autoScrollTask = nil
-        }
     }
 
     // MARK: Actions
@@ -759,6 +713,8 @@ struct LibraryView: View {
             .accessibilityAddTraits(selecting && state == .all ? [.isButton, .isSelected] : .isButton)
             .accessibilityHint(selecting ? "Selects or deselects all its photos" : "Closes the group")
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("photoGrid")) } action: { cellFrames.frames[tileURL] = $0 }
+            .onAppear { cellFrames.visible.insert(tileURL) }
+            .onDisappear { cellFrames.visible.remove(tileURL) }
             .id(tileURL)
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: max(90, thumbnailSize - 24)), spacing: gridSpacing)],
@@ -837,6 +793,8 @@ struct LibraryView: View {
         .accessibilityAddTraits(selecting && selected ? .isSelected : [])
         .accessibilityHint(selecting ? "Toggles selection" : "Opens the photo. Touch and hold to select.")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("photoGrid")) } action: { cellFrames.frames[photo.url] = $0 }
+        .onAppear { cellFrames.visible.insert(photo.url) }
+        .onDisappear { cellFrames.visible.remove(photo.url) }
         .id(photo.url)
     }
 
@@ -880,6 +838,8 @@ struct LibraryView: View {
         .accessibilityAddTraits(selecting && state == .all ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint(selecting ? "Selects or deselects all its photos" : (expanded ? "Closes the group" : "Opens the group"))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("photoGrid")) } action: { cellFrames.frames[tileURL] = $0 }
+            .onAppear { cellFrames.visible.insert(tileURL) }
+            .onDisappear { cellFrames.visible.remove(tileURL) }
         .id(tileURL)
     }
 
@@ -900,6 +860,7 @@ struct LibraryView: View {
 /// Cell frames in the photo area; a plain class so recording them doesn't redraw the grid.
 final class CellFrames {
     var frames: [URL: CGRect] = [:]
+    var visible: Set<URL> = []
 }
 
 /// One cell of the photo grid.

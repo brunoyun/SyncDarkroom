@@ -116,6 +116,9 @@ struct SearchView: View {
             chip(dateRangeText, systemImage: "calendar") { filters.from = nil; filters.to = nil }
         }
         if filters.media != .all { chip(filters.media.title, systemImage: "photo") { filters.media = .all } }
+        if let folder = filters.folder {
+            chip((folder as NSString).lastPathComponent, systemImage: "folder") { filters.folder = nil }
+        }
         if filters.includeEditedCopies { chip("With Edited Copies", systemImage: "slider.horizontal.3") { filters.includeEditedCopies = false } }
     }
 
@@ -147,6 +150,39 @@ struct SearchView: View {
 
     // MARK: Results
 
+    /// "Folders: Paris 2024 (34)": folders named like the query, tap to search inside one.
+    @ViewBuilder
+    private var folderSuggestions: some View {
+        let query = text.trimmingCharacters(in: .whitespaces)
+        let folders = filters.folder == nil ? Array(SearchEngine.folderMatches(query).prefix(8)) : []
+        if !folders.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Text("Folders").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(folders, id: \.path) { folder in
+                        Button {
+                            filters.folder = folder.path
+                            text = ""
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "folder.fill").foregroundStyle(.tint)
+                                Text((folder.path as NSString).lastPathComponent).lineLimit(1)
+                                Text("\(folder.count)").foregroundStyle(.secondary).monospacedDigit()
+                            }
+                            .font(.callout)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(Color.secondary.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help(folder.path)
+                        .accessibilityLabel("Folder \(folder.path), \(folder.count) photos")
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+
     @ViewBuilder
     private var resultsGrid: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -155,8 +191,10 @@ struct SearchView: View {
                     ProgressView().controlSize(.small)
                 }
                 Text(resultsSummary).font(.callout).foregroundStyle(.secondary)
+                Spacer()
             }
             .padding(.horizontal)
+            folderSuggestions
             if !searching && results.isEmpty {
                 ContentUnavailableView.search(text: text)
             }
@@ -241,6 +279,13 @@ struct SearchView: View {
                     }.value
                     if let embedding {
                         found = SearchEngine.rank(by: embedding, in: candidates)
+                        // Photos in folders named like the query come first.
+                        let inFolders = SearchEngine.photosInMatchingFolders(query, in: candidates)
+                        if !inFolders.isEmpty {
+                            let paths = Set(inFolders.map(\.path))
+                            found = inFolders.sorted { $0.date > $1.date }.map { SearchResult(photo: $0, score: 1) }
+                                + found.filter { !paths.contains($0.id) }
+                        }
                     } else {
                         found = SearchEngine.metadataSearch(query, in: candidates)
                     }
@@ -435,6 +480,19 @@ private struct SearchFilterSheet: View {
     @State private var people = PeopleStore.shared
     @State private var draft = SearchFilters()
 
+    /// Every folder that holds photos (with its parents), sorted.
+    private var allFolders: [String] {
+        var set = Set<String>()
+        for p in PhotoIndex.shared.photos {
+            var path = ""
+            for part in p.folder.split(separator: "/") {
+                path = path.isEmpty ? String(part) : path + "/" + part
+                set.insert(path)
+            }
+        }
+        return set.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -461,6 +519,14 @@ private struct SearchFilterSheet: View {
                                 }
                             }
                             .padding(.vertical, 4)
+                        }
+                    }
+                }
+                Section("Folder") {
+                    Picker("Folder", selection: $draft.folder) {
+                        Text("Any").tag(String?.none)
+                        ForEach(allFolders, id: \.self) {
+                            Text($0).tag(String?.some($0))
                         }
                     }
                 }

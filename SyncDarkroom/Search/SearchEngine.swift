@@ -38,6 +38,8 @@ struct SearchFilters: Equatable {
     var place: String?
     var camera: String?
     var lens: String?
+    /// Folder path (relative to the root); includes its subfolders.
+    var folder: String?
     var from: Date?
     var to: Date?
     var media: MediaKind = .all
@@ -48,6 +50,7 @@ struct SearchFilters: Equatable {
         n += place == nil ? 0 : 1
         n += camera == nil ? 0 : 1
         n += lens == nil ? 0 : 1
+        n += folder == nil ? 0 : 1
         n += (from == nil && to == nil) ? 0 : 1
         n += media == .all ? 0 : 1
         n += includeEditedCopies ? 1 : 0
@@ -88,6 +91,7 @@ enum SearchEngine {
             if let place = filters.place, places.place(for: p)?.title != place { return false }
             if let camera = filters.camera, p.camera != camera { return false }
             if let lens = filters.lens, p.lens != lens { return false }
+            if let folder = filters.folder, p.folder != folder, !p.folder.hasPrefix(folder + "/") { return false }
             if let from = filters.from, p.date < Calendar.current.startOfDay(for: from) { return false }
             if let dayEnd, p.date >= dayEnd { return false }
             return true
@@ -118,6 +122,40 @@ enum SearchEngine {
         }
         return parts.joined(separator: " ")
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+    }
+
+    /// Folders (relative paths) whose own name contains every word, with how many photos each holds
+    /// (subfolders included); best matches (fewest extra words) first.
+    static func folderMatches(_ text: String) -> [(path: String, count: Int)] {
+        let words = tokens(text)
+        guard !words.isEmpty else { return [] }
+        var counts: [String: Int] = [:]
+        for p in index.photos where !p.isEditedCopy {
+            // Every folder level the photo is in.
+            var path = ""
+            for part in p.folder.split(separator: "/") {
+                path = path.isEmpty ? String(part) : path + "/" + part
+                counts[path, default: 0] += 1
+            }
+        }
+        return counts.compactMap { path, count -> (String, Int)? in
+            let name = tokens((path as NSString).lastPathComponent).joined(separator: " ")
+            return words.allSatisfy { name.contains($0) } ? (path, count) : nil
+        }
+        .sorted { a, b in
+            let la = (a.0 as NSString).lastPathComponent.count, lb = (b.0 as NSString).lastPathComponent.count
+            return la != lb ? la < lb : a.1 > b.1
+        }
+    }
+
+    /// Photos in folders whose name (at any level of their path) contains every word.
+    static func photosInMatchingFolders(_ text: String, in photos: [IndexedPhoto]) -> [IndexedPhoto] {
+        let words = tokens(text)
+        guard !words.isEmpty else { return [] }
+        return photos.filter { p in
+            let folders = tokens(p.folder.replacingOccurrences(of: "/", with: " ")).joined(separator: " ")
+            return !p.folder.isEmpty && words.allSatisfy { folders.contains($0) }
+        }
     }
 
     static func metadataSearch(_ text: String, in photos: [IndexedPhoto]) -> [SearchResult] {

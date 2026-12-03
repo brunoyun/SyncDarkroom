@@ -80,7 +80,11 @@ struct PhotoMapView: View {
 
     var body: some View {
         NavigationStack {
-            PhotoMapKitView(points: points, clusters: showsGroups ? clusters : [], showsHeat: showsHeat, look: look,
+            PhotoMapKitView(points: points, clusters: showsGroups ? clusters : [], showsHeat: showsHeat,
+                            compactGroups: showsHeat && settledRect.map { rect in
+                                mapSize.width > 0 && Heatmap.zoom(scale: mapSize.width / rect.width) < 9
+                            } ?? true,
+                            look: look,
                             root: folderStore.rootURL, fitRequest: fitRequest, fitRect: fitRect,
                             onSettle: { rect, size in
                                 settledRect = rect
@@ -320,7 +324,8 @@ enum Heatmap {
 
     /// Immich: radius 4 → 8 → 16 px at zoom 0 → 4 → 9; intensity 0.5 → 2 at zoom 0 → 9.
     /// A little larger here, since an iPad map is much bigger than a web page's.
-    static func radiusPoints(zoom z: Double) -> Double { 1.5 * (z <= 4 ? 4 + max(0, z) : min(16, 8 + (z - 4) * 8 / 5)) }
+    /// Wide enough to glow around the (compact) group markers: 34 pt zoomed out, 48 pt zoomed in.
+    static func radiusPoints(zoom z: Double) -> Double { 34 + 14 * min(1, max(0, (z - 3) / 7)) }
     static func intensity(zoom z: Double) -> Double { 0.5 + 1.5 * min(1, max(0, z / 9)) }
 
     /// Density image (w×h pixels) of the points over `rect`.
@@ -328,7 +333,8 @@ enum Heatmap {
                        radius r: Double, intensity: Double) -> CGImage? {
         guard w > 0, h > 0, rect.width > 0, !points.isEmpty else { return nil }
         let r = max(1.5, r)
-        let sigma = r / 3
+        // Wide Gaussian tails so the glow fades out instead of ending in a ring.
+        let sigma = r / 2.2
         let kr = Int(ceil(r))
         var kernel = [Float](repeating: 0, count: (2 * kr + 1) * (2 * kr + 1))
         for dy in -kr...kr {
@@ -362,7 +368,8 @@ enum Heatmap {
 
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
         for i in 0..<(w * h) {
-            let d = density[i]
+            // Saturate gradually, so dense places don't turn into flat discs.
+            let d = 1 - exp(-density[i] * 1.3)
             guard d > 0.01 else { continue }
             let c = color(min(1, d))
             // Premultiplied RGBA.
@@ -380,8 +387,9 @@ enum Heatmap {
 
     /// Immich's ramp: density → color.
     private static let stops: [(Float, Float, Float, Float, Float)] = [
-        (0.0, 103, 58, 183, 0), (0.3, 103, 58, 183, 1), (0.5, 33, 149, 243, 1),
-        (0.7, 76, 175, 79, 1), (0.95, 255, 235, 59, 1), (1.0, 255, 86, 34, 1),
+        // Immich's colors, fading in over the lower half instead of at once.
+        (0.0, 103, 58, 183, 0), (0.2, 103, 58, 183, 0.45), (0.4, 33, 149, 243, 0.75),
+        (0.6, 76, 175, 79, 0.9), (0.85, 255, 235, 59, 1), (1.0, 255, 86, 34, 1),
     ]
 
     static func color(_ d: Float) -> (r: Float, g: Float, b: Float, a: Float) {
@@ -400,8 +408,30 @@ enum Heatmap {
 struct ClusterBubble: View {
     let cluster: PhotoCluster
     let root: URL?
+    /// A small count dot instead of a thumbnail, so the heat map shows around it.
+    var compact = false
 
     var body: some View {
+        if compact { compactBody } else { fullBody }
+    }
+
+    private var compactBody: some View {
+        Text("\(cluster.photos.count)")
+            .font(.caption2.bold())
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .frame(minWidth: 26, minHeight: 26)
+            .padding(.horizontal, cluster.photos.count > 99 ? 4 : 0)
+            .background(Color.accentColor, in: Capsule())
+            .overlay(Capsule().stroke(.white, lineWidth: 2))
+            .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+            .contentShape(Rectangle())
+            .accessibilityElement()
+            .accessibilityLabel("\(cluster.photos.count) photos")
+            .accessibilityAddTraits(.isButton)
+    }
+
+    @ViewBuilder private var fullBody: some View {
         let size: CGFloat = cluster.photos.count > 99 ? 64 : 56
         ZStack(alignment: .topTrailing) {
             Group {
@@ -489,6 +519,8 @@ private struct PhotoMapKitView: UIViewRepresentable {
     let points: [MapPoint]
     let clusters: [PhotoCluster]
     let showsHeat: Bool
+    /// Zoomed out with the heat map on: groups shrink to count dots.
+    let compactGroups: Bool
     let look: MapLook
     let root: URL?
     let fitRequest: Int
@@ -546,10 +578,15 @@ private struct PhotoMapKitView: UIViewRepresentable {
         let present = Set(existing.map(\.key))
         map.removeAnnotations(stale)
         map.addAnnotations(wanted.filter { !present.contains($0.key) }.map { ClusterAnnotation(key: $0.key, cluster: $0.value) })
+        c.root = root
+        let compactChanged = c.compact != compactGroups
+        c.compact = compactGroups
         for annotation in existing where wanted[annotation.key] != nil {
             annotation.cluster = wanted[annotation.key]!
+            if compactChanged {
+                (map.view(for: annotation) as? ClusterAnnotationView)?.show(annotation.cluster, root: root, compact: compactGroups)
+            }
         }
-        c.root = root
 
         if c.fitRequest != fitRequest, let fitRect {
             c.fitRequest = fitRequest
@@ -563,6 +600,7 @@ private struct PhotoMapKitView: UIViewRepresentable {
         var heatKey = Int.min
         var fitRequest = 0
         var root: URL?
+        var compact = false
 
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             let rect = mapView.visibleMapRect, size = mapView.bounds.size
@@ -580,7 +618,7 @@ private struct PhotoMapKitView: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
             guard let annotation = annotation as? ClusterAnnotation else { return nil }
             let view = mapView.dequeueReusableAnnotationView(withIdentifier: ClusterAnnotationView.reuseID, for: annotation)
-            (view as? ClusterAnnotationView)?.show(annotation.cluster, root: root)
+            (view as? ClusterAnnotationView)?.show(annotation.cluster, root: root, compact: compact)
             return view
         }
 
@@ -605,8 +643,8 @@ private final class ClusterAnnotationView: MKAnnotationView {
     static let reuseID = "cluster"
     private var host: UIHostingController<ClusterBubble>?
 
-    func show(_ cluster: PhotoCluster, root: URL?) {
-        let bubble = ClusterBubble(cluster: cluster, root: root)
+    func show(_ cluster: PhotoCluster, root: URL?, compact: Bool) {
+        let bubble = ClusterBubble(cluster: cluster, root: root, compact: compact)
         if let host {
             host.rootView = bubble
         } else {
@@ -659,14 +697,15 @@ private final class HeatRenderer: MKOverlayRenderer {
         let radiusMap = radiusPts / Double(zoomScale)
         let points = heat.points(in: mapRect.insetBy(dx: -radiusMap, dy: -radiusMap))
         guard !points.isEmpty else { return }
-        // Half-point resolution is plenty for a soft glow.
-        let res = 0.5
+        // Full screen resolution, so the glow stays smooth when zoomed in.
+        let res = 2.0
         let w = Int(ceil(mapRect.width * Double(zoomScale) * res))
         let h = Int(ceil(mapRect.height * Double(zoomScale) * res))
         guard let image = Heatmap.render(points: points, rect: mapRect, width: w, height: h,
                                          radius: radiusPts * res, intensity: Heatmap.intensity(zoom: z))
         else { return }
         UIGraphicsPushContext(context)
+        context.interpolationQuality = .high
         UIImage(cgImage: image).draw(in: rect(for: mapRect))
         UIGraphicsPopContext()
     }
